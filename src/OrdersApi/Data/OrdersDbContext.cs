@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using OrdersApi.Data.Configurations;
 using OrdersApi.Domain;
 
 namespace OrdersApi.Data;
@@ -9,9 +10,21 @@ public sealed class OrdersDbContext(DbContextOptions<OrdersDbContext> options) :
     public DbSet<Product> Products => Set<Product>();
     public DbSet<Order> Orders => Set<Order>();
     public DbSet<OrderItem> OrderItems => Set<OrderItem>();
+    public DbSet<WebhookSubscription> WebhookSubscriptions => Set<WebhookSubscription>();
+    public DbSet<WebhookDeliveryLog> WebhookDeliveryLogs => Set<WebhookDeliveryLog>();
+    public DbSet<Shipment> Shipments => Set<Shipment>();
+    public DbSet<DiscountCoupon> DiscountCoupons => Set<DiscountCoupon>();
+    public DbSet<Invoice> Invoices => Set<Invoice>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        var webhookConfiguration = new WebhookConfiguration();
+        modelBuilder.ApplyConfiguration<WebhookSubscription>(webhookConfiguration);
+        modelBuilder.ApplyConfiguration<WebhookDeliveryLog>(webhookConfiguration);
+        modelBuilder.ApplyConfiguration(new ShipmentConfiguration());
+        modelBuilder.ApplyConfiguration(new DiscountCouponConfiguration());
+        modelBuilder.ApplyConfiguration(new InvoiceConfiguration());
+
         modelBuilder.Entity<Customer>(entity =>
         {
             entity.HasKey(x => x.Id);
@@ -28,6 +41,7 @@ public sealed class OrdersDbContext(DbContextOptions<OrdersDbContext> options) :
             entity.Property(x => x.Sku).HasMaxLength(64);
             entity.Property(x => x.Name).HasMaxLength(200);
             entity.Property(x => x.UnitPrice).HasPrecision(18, 2);
+            entity.Property(x => x.StockQuantity).IsConcurrencyToken();
         });
 
         modelBuilder.Entity<Order>(entity =>
@@ -36,6 +50,8 @@ public sealed class OrdersDbContext(DbContextOptions<OrdersDbContext> options) :
             entity.HasIndex(x => x.OrderNumber).IsUnique();
             entity.Property(x => x.OrderNumber).HasMaxLength(32);
             entity.Property(x => x.Currency).HasMaxLength(3);
+            entity.Property(x => x.Status).IsConcurrencyToken();
+            entity.Property(x => x.UpdatedAtUtc).IsConcurrencyToken();
             entity.Property(x => x.TotalAmount).HasPrecision(18, 2);
             entity.HasOne(x => x.Customer)
                 .WithMany(x => x.Orders)

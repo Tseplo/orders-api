@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using OrdersApi.Domain;
 
@@ -7,10 +8,28 @@ public static class DbSeeder
 {
     public static async Task SeedAsync(OrdersDbContext db, CancellationToken ct = default)
     {
-        await db.Database.EnsureCreatedAsync(ct);
+        var created = await db.Database.EnsureCreatedAsync(ct);
+        if (!created && db.Database.IsSqlite())
+        {
+            // Previous releases used EnsureCreated and have no migration history.
+            // Every schema change in this release is a new table or index.
+            var schema = Regex.Replace(db.Database.GenerateCreateScript(),
+                @"^(CREATE (?:TABLE|(?:UNIQUE )?INDEX)) ", "$1 IF NOT EXISTS ", RegexOptions.Multiline);
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            await db.Database.ExecuteSqlRawAsync(schema, ct);
+            await transaction.CommitAsync(ct);
+        }
+
+        if (!await db.DiscountCoupons.AnyAsync(ct))
+        {
+            db.DiscountCoupons.AddRange(
+                new DiscountCoupon { Code = "WELCOME10", Percentage = 10 },
+                new DiscountCoupon { Code = "SAVE5", FixedAmount = 5, Currency = "USD", MinimumSubtotal = 25 });
+        }
 
         if (await db.Products.AnyAsync(ct))
         {
+            await db.SaveChangesAsync(ct);
             return;
         }
 

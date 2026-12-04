@@ -2,10 +2,11 @@ using Microsoft.EntityFrameworkCore;
 using OrdersApi.Contracts;
 using OrdersApi.Data;
 using OrdersApi.Domain;
+using OrdersApi.Webhooks;
 
 namespace OrdersApi.Services;
 
-public sealed class OrderService(OrdersDbContext db) : IOrderService
+public sealed class OrderService(OrdersDbContext db, IOrderWebhookNotifier? webhooks = null) : IOrderService
 {
     public async Task<PagedResponse<OrderResponse>> GetOrdersAsync(int page, int pageSize, CancellationToken ct)
     {
@@ -14,16 +15,20 @@ public sealed class OrderService(OrdersDbContext db) : IOrderService
 
         var totalCount = await db.Orders.CountAsync(ct);
 
+        // SQLite cannot order EF DateTimeOffset columns directly.
+        var offset = (long)(page - 1) * pageSize;
         var orders = await db.Orders
+            .FromSql($"""
+                SELECT * FROM Orders
+                ORDER BY julianday(CreatedAtUtc) DESC, Id
+                LIMIT {pageSize} OFFSET {offset}
+                """)
             .AsNoTracking()
             .Include(o => o.Customer)
             .Include(o => o.Items)
-            .OrderByDescending(o => o.CreatedAtUtc)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
             .ToListAsync(ct);
 
-        var responses = orders.Select(MapToResponse).ToList();
+        var responses = orders.OrderByDescending(o => o.CreatedAtUtc).ThenBy(o => o.Id).Select(MapToResponse).ToList();
         return new PagedResponse<OrderResponse>(responses, page, pageSize, totalCount);
     }
 
@@ -40,12 +45,34 @@ public sealed class OrderService(OrdersDbContext db) : IOrderService
 
     public async Task<(OrderResponse? Order, string? Error)> CreateAsync(CreateOrderRequest request, CancellationToken ct)
     {
-        if (request.Items.Count == 0)
+        var (order, error) = await PrepareOrderAsync(request, ct);
+        if (order is null)
+        {
+            return (null, error);
+        }
+
+        if (!await SaveNewOrderAsync(order, ct))
+        {
+            return (null, "Inventory changed. Please retry the order.");
+        }
+
+        if (webhooks is not null)
+        {
+            await webhooks.NotifyAsync(OrderWebhookNotifier.OrderCreated, order, ct);
+        }
+
+        return (MapToResponse(order), null);
+    }
+
+    internal async Task<(Order? Order, string? Error)> PrepareOrderAsync(
+        CreateOrderRequest request, CancellationToken ct)
+    {
+        if (request.Items is not { Count: > 0 })
         {
             return (null, "Order must contain at least one item.");
         }
 
-        if (request.Items.Any(i => i.Quantity <= 0))
+        if (request.Items.Any(i => i is null || i.Quantity <= 0))
         {
             return (null, "Item quantity must be greater than zero.");
         }
@@ -71,23 +98,26 @@ public sealed class OrderService(OrdersDbContext db) : IOrderService
             CreatedAtUtc = DateTimeOffset.UtcNow
         };
 
-        foreach (var itemReq in request.Items)
+        foreach (var group in request.Items.GroupBy(item => item.ProductId))
         {
-            if (!products.TryGetValue(itemReq.ProductId, out var product))
+            if (!products.TryGetValue(group.Key, out var product))
             {
-                return (null, $"Product '{itemReq.ProductId}' was not found or is inactive.");
+                return (null, $"Product '{group.Key}' was not found or is inactive.");
             }
 
-            if (product.StockQuantity < itemReq.Quantity)
+            if (product.StockQuantity < group.Sum(item => (long)item.Quantity))
             {
                 return (null, $"Insufficient stock for SKU '{product.Sku}'.");
             }
+        }
 
-            product.StockQuantity -= itemReq.Quantity;
-
+        foreach (var itemReq in request.Items)
+        {
+            var product = products[itemReq.ProductId];
             order.Items.Add(new OrderItem
             {
                 ProductId = product.Id,
+                Product = product,
                 Sku = product.Sku,
                 ProductName = product.Name,
                 Quantity = itemReq.Quantity,
@@ -97,10 +127,27 @@ public sealed class OrderService(OrdersDbContext db) : IOrderService
 
         order.TotalAmount = order.Items.Sum(i => i.LineTotal);
 
-        db.Orders.Add(order);
-        await db.SaveChangesAsync(ct);
+        return (order, null);
+    }
 
-        return (MapToResponse(order), null);
+    internal async Task<bool> SaveNewOrderAsync(Order order, CancellationToken ct)
+    {
+        foreach (var item in order.Items)
+        {
+            item.Product!.StockQuantity -= item.Quantity;
+        }
+
+        db.Orders.Add(order);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            return false;
+        }
     }
 
     public async Task<(bool Success, string? Error)> CancelAsync(Guid id, CancellationToken ct)
@@ -137,14 +184,34 @@ public sealed class OrderService(OrdersDbContext db) : IOrderService
             }
         }
 
+        var shipment = await db.Shipments.SingleOrDefaultAsync(s => s.OrderId == order.Id, ct);
+        if (shipment is not null)
+        {
+            shipment.Status = ShipmentStatus.Cancelled;
+        }
+
         order.Status = OrderStatus.Cancelled;
         order.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            return (false, "The order or inventory changed. Please retry.");
+        }
+
+        if (webhooks is not null)
+        {
+            await webhooks.NotifyAsync(OrderWebhookNotifier.OrderCancelled, order, ct);
+        }
+
         return (true, null);
     }
 
-    private static OrderResponse MapToResponse(Order order) =>
+    internal static OrderResponse MapToResponse(Order order) =>
         new(
             order.Id,
             order.OrderNumber,
