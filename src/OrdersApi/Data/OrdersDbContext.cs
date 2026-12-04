@@ -1,0 +1,62 @@
+using Microsoft.EntityFrameworkCore;
+using OrdersApi.Domain;
+
+namespace OrdersApi.Data;
+
+public sealed class OrdersDbContext(DbContextOptions<OrdersDbContext> options) : DbContext(options)
+{
+    public DbSet<Customer> Customers => Set<Customer>();
+    public DbSet<Product> Products => Set<Product>();
+    public DbSet<Order> Orders => Set<Order>();
+    public DbSet<OrderItem> OrderItems => Set<OrderItem>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Customer>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.Email).IsUnique();
+            entity.Property(x => x.Email).HasMaxLength(256);
+            entity.Property(x => x.FullName).HasMaxLength(200);
+            entity.Property(x => x.Tier).HasMaxLength(32);
+        });
+
+        modelBuilder.Entity<Product>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.Sku).IsUnique();
+            entity.Property(x => x.Sku).HasMaxLength(64);
+            entity.Property(x => x.Name).HasMaxLength(200);
+            entity.Property(x => x.UnitPrice).HasPrecision(18, 2);
+        });
+
+        modelBuilder.Entity<Order>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.OrderNumber).IsUnique();
+            entity.Property(x => x.OrderNumber).HasMaxLength(32);
+            entity.Property(x => x.Currency).HasMaxLength(3);
+            entity.Property(x => x.TotalAmount).HasPrecision(18, 2);
+            entity.HasOne(x => x.Customer)
+                .WithMany(x => x.Orders)
+                .HasForeignKey(x => x.CustomerId);
+        });
+
+        modelBuilder.Entity<OrderItem>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Sku).HasMaxLength(64);
+            entity.Property(x => x.ProductName).HasMaxLength(200);
+            entity.Property(x => x.UnitPrice).HasPrecision(18, 2);
+            entity.Ignore(x => x.LineTotal);
+            entity.HasOne(x => x.Order)
+                .WithMany(x => x.Items)
+                .HasForeignKey(x => x.OrderId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.Product)
+                .WithMany()
+                .HasForeignKey(x => x.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+}
