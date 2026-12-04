@@ -45,28 +45,19 @@ public sealed class OrderSummaryService(OrdersDbContext db) : IOrderSummaryServi
     public async Task<IReadOnlyList<OrderSnapshotResponse>> GetRecentOrderSnapshotsAsync(int limit, CancellationToken ct)
     {
         limit = Math.Clamp(limit, 1, 200);
-        var orders = await db.Orders
+        return await db.Orders
             .AsNoTracking()
             .OrderByDescending(o => o.OrderNumber)
             .Take(limit)
+            .Select(o => new OrderSnapshotResponse(
+                o.Id,
+                o.OrderNumber,
+                o.Customer != null ? o.Customer.FullName : "Unknown",
+                o.Status,
+                o.TotalAmount,
+                o.Currency,
+                o.Items.Count,
+                o.CreatedAtUtc))
             .ToListAsync(ct);
-
-        var snapshots = new List<OrderSnapshotResponse>(orders.Count);
-        foreach (var order in orders)
-        {
-            var customer = await db.Customers.FindAsync([order.CustomerId], ct);
-            var itemCount = await db.OrderItems.CountAsync(i => i.OrderId == order.Id, ct);
-            snapshots.Add(new OrderSnapshotResponse(
-                order.Id,
-                order.OrderNumber,
-                customer?.FullName ?? "Unknown",
-                order.Status,
-                order.TotalAmount,
-                order.Currency,
-                itemCount,
-                order.CreatedAtUtc));
-        }
-
-        return snapshots;
     }
 }

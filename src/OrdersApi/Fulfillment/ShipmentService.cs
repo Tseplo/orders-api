@@ -79,7 +79,7 @@ public sealed class ShipmentService(
 
     public async Task<ShipmentResponse?> GetByOrderAsync(Guid orderId, CancellationToken ct)
     {
-        var shipment = await db.Shipments.AsNoTracking().SingleOrDefaultAsync(s => s.OrderId == orderId);
+        var shipment = await db.Shipments.AsNoTracking().SingleOrDefaultAsync(s => s.OrderId == orderId, ct);
         return shipment is null ? null : Map(shipment);
     }
 
@@ -87,7 +87,7 @@ public sealed class ShipmentService(
     {
         var normalizedNumber = trackingNumber.Trim().ToUpperInvariant();
         var shipment = await db.Shipments.AsNoTracking()
-            .SingleOrDefaultAsync(s => s.TrackingNumber == normalizedNumber);
+            .SingleOrDefaultAsync(s => s.TrackingNumber == normalizedNumber, ct);
         return shipment is null ? null : Map(shipment);
     }
 

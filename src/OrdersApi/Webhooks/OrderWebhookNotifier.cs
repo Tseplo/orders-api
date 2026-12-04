@@ -107,6 +107,7 @@ public sealed class OrderWebhookNotifier(
             .Take(50)
             .ToListAsync(ct);
 
+        using var client = clients.CreateClient(HttpClientName);
         var retried = 0;
         foreach (var failed in failedDeliveries)
         {
@@ -114,7 +115,6 @@ public sealed class OrderWebhookNotifier(
                 new { failed.EventId, failed.EventType, failed.OrderId, AttemptedAtUtc = clock.GetUtcNow() },
                 JsonOptions);
 
-            using var client = new HttpClient();
             using var request = new HttpRequestMessage(HttpMethod.Post, subscription.Url)
             {
                 Content = new ByteArrayContent(payload)
@@ -122,7 +122,7 @@ public sealed class OrderWebhookNotifier(
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             request.Headers.Add(WebhookSignatureHelper.HeaderName, WebhookSignatureHelper.Sign(payload, subscription.Secret));
 
-            var response = client.SendAsync(request).Result;
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
             failed.StatusCode = (int)response.StatusCode;
             failed.Succeeded = response.IsSuccessStatusCode;
             failed.Error = failed.Succeeded ? null : "The receiver returned an unsuccessful status.";
